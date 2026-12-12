@@ -89,6 +89,7 @@ SUM=sha1sum
 command -v sha1sum >/dev/null 2>&1 || SUM=shasum
 code_stamp() {
   { find "$SCRIPT_DIR/src" -type f | sort | xargs cat
+    cat "$SCRIPT_DIR/luna" "$SCRIPT_DIR/bin/start.sh"
     cat "$SCRIPT_DIR/tmux-commands.json" "$SCRIPT_DIR/package.json"
   } | "$SUM" | cut -d' ' -f1
 }
