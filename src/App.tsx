@@ -1,11 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useStdout } from 'ink';
+import type { Key } from 'ink';
 
-import { COLOR, REFRESH_INTERVAL_MS } from './config';
-import { pickRandom, sessionId, uniqueGroupName, uniqueName } from './utils';
 import {
+  COLOR,
+  HELP_FULL,
+  HELP_MID,
+  HELP_SHORT,
+  LAYOUT,
+  REFRESH_INTERVAL_MS,
+} from './config';
+import { ANSI_COLOR, LOGO_HEIGHT, LOGO_WIDTH, MARK_COLORS, RESET, paintGradient } from './logo';
+import { pickRandom, sessionId, truncate, uniqueGroupName, uniqueName } from './utils';
+import {
+  buildInlineScript,
   buildScript,
+  buildSetupScript,
   checkAlive,
+  hasTmuxClient,
+  openTerminalWindow,
   eqInfo,
   eqSnapshot,
   fetchInfo,
@@ -29,10 +42,25 @@ import { Banner } from './components/Banner';
 import { SlotRow } from './components/SlotRow';
 import { GroupRow } from './components/GroupRow';
 import { InfoCard } from './components/InfoCard';
+import { GroupCard } from './components/GroupCard';
+import { Hints } from './components/Hints';
 import { PreviewPane } from './components/PreviewPane';
+
+const KeyListener: React.FC<{ handler: (input: string, key: Key) => void }> = ({
+  handler,
+}) => {
+  useInput(handler);
+  return null;
+};
 
 export const App: React.FC = () => {
   const { exit } = useApp();
+  const { stdout } = useStdout();
+  const [inputSuspended, setInputSuspended] = useState(false);
+  const [dims, setDims] = useState(() => ({
+    cols: stdout.columns || 80,
+    rows: stdout.rows || 24,
+  }));
   const [items, setItems] = useState<Item[]>(() =>
     pickRandom(3).map((name) => ({
       kind: 'slot' as const,
@@ -56,26 +84,77 @@ export const App: React.FC = () => {
   const focusedPath = focusedEntry.path;
   const focusedSlot = focusedEntry.kind === 'slot' ? focusedEntry.slot : null;
 
-  const cols = process.stdout.columns || 100;
-  const rows = process.stdout.rows;
-  const paneInnerWidth = Math.max(20, Math.floor((cols - 6) / 2) - 4);
-  const previewVisibleLines = Math.max(5, rows - 24);
-  const slotListMaxVisible = Math.max(3, rows - 14);
+  useEffect(() => {
+    const sync = () => {
+      const next = { cols: stdout.columns || 80, rows: stdout.rows || 24 };
+      setDims((prev) =>
+        prev.cols === next.cols && prev.rows === next.rows ? prev : next,
+      );
+    };
+    stdout.on('resize', sync);
+    // Bun doesn't always emit 'resize' on a tmux/pty resize; poll as a fallback.
+    const id = setInterval(sync, 500);
+    return () => {
+      stdout.off('resize', sync);
+      clearInterval(id);
+    };
+  }, [stdout]);
 
-  const slotWindowHalf = Math.floor(slotListMaxVisible / 2);
+  const cols = dims.cols > 0 ? dims.cols : 80;
+  const rows = dims.rows > 0 ? dims.rows : 24;
+
+  const innerW = Math.max(8, cols - LAYOUT.outerPad * 2);
+  const innerH = Math.max(4, rows - LAYOUT.outerPad * 2);
+
+  const bigBanner =
+    rows >= LAYOUT.bigBannerMinRows && innerW >= LOGO_WIDTH + 2;
+  // drop chrome before the panes when the window gets short
+  const bannerBlock = bigBanner ? LOGO_HEIGHT + 2 : innerH >= 8 ? 2 : 0;
+  const showHelp = innerH >= 12;
+  const showStatus = innerH >= 14;
+  const barBlock = (showHelp ? 1 : 0) + (showStatus ? 1 : 0);
+  const panesH = Math.max(3, innerH - bannerBlock - barBlock);
+
+  const showSide = innerW >= LAYOUT.sidePanelMinCols;
+  const gap = showSide ? LAYOUT.panelGap : 0;
+  const leftW = showSide
+    ? Math.max(30, Math.floor((innerW - gap) * LAYOUT.listShare))
+    : innerW;
+  const rightW = showSide ? innerW - gap - leftW : 0;
+
+  const listInner = Math.max(1, leftW - 4);
+  const listBody = Math.max(1, panesH - 3);
+
+  const scrolling = flat.length > listBody;
+  const cap = Math.max(1, listBody - (scrolling ? 2 : 0));
+  const half = Math.floor(cap / 2);
   let slotStart: number;
-  if (flat.length <= slotListMaxVisible) {
+  if (flat.length <= cap) {
     slotStart = 0;
-  } else if (selected <= slotWindowHalf) {
+  } else if (selected <= half) {
     slotStart = 0;
-  } else if (selected >= flat.length - (slotListMaxVisible - slotWindowHalf)) {
-    slotStart = flat.length - slotListMaxVisible;
+  } else if (selected >= flat.length - (cap - half)) {
+    slotStart = flat.length - cap;
   } else {
-    slotStart = selected - slotWindowHalf;
+    slotStart = selected - half;
   }
-  const slotEnd = Math.min(flat.length, slotStart + slotListMaxVisible);
+  slotStart = Math.max(0, Math.min(slotStart, flat.length - cap));
+  const slotEnd = Math.min(flat.length, slotStart + cap);
   const slotsAbove = slotStart;
   const slotsBelow = flat.length - slotEnd;
+
+  const indexWidth = String(Math.max(1, flat.length)).length;
+  const rowFixed = 2 + indexWidth + 1 + 2;
+  const avail = Math.max(1, listInner - rowFixed);
+  const hasIdColumn = avail >= 22;
+  const nameWidth = hasIdColumn ? Math.min(26, Math.max(8, avail - 9)) : avail;
+  const idWidth = hasIdColumn ? Math.min(9, Math.max(0, avail - nameWidth)) : 0;
+
+  const cardH = panesH >= LAYOUT.cardHeight + 5 ? LAYOUT.cardHeight : 0;
+  const previewH = Math.max(4, panesH - cardH - (cardH > 0 ? 1 : 0));
+
+  const help =
+    [HELP_FULL, HELP_MID, HELP_SHORT].find((h) => h.length + 2 <= innerW) ?? HELP_SHORT;
 
   useEffect(() => {
     if (busy) return;
@@ -113,7 +192,7 @@ export const App: React.FC = () => {
     if (newIdx >= 0) setSelected(newIdx);
   };
 
-  useInput((input, key) => {
+  const handleInput = (input: string, key: Key) => {
     if (busy) return;
 
     if (renameInput !== null) {
@@ -284,12 +363,40 @@ export const App: React.FC = () => {
         ),
       );
       (async () => {
-        const proc = Bun.spawn({
-          cmd: ['bash', '-c', buildScript(slot.session)],
-          stdio: ['inherit', 'inherit', 'inherit'],
-          env: process.env as Record<string, string>,
-        });
-        await proc.exited;
+        // A popup needs an attached tmux client. Started outside tmux (plain
+        // `bun run src/index.tsx`) there is none, so open a terminal window.
+        const popup = hasTmuxClient();
+        const env = process.env as Record<string, string>;
+        let proc: Bun.Subprocess | null = null;
+        let suspended = false;
+        if (popup) {
+          proc = Bun.spawn({
+            cmd: ['bash', '-c', buildScript(slot.session)],
+            stdio: ['inherit', 'inherit', 'inherit'],
+            env,
+          });
+        } else {
+          Bun.spawnSync({
+            cmd: ['bash', '-c', buildSetupScript(slot.session)],
+            stdio: ['ignore', 'ignore', 'ignore'],
+            env,
+          });
+          if (!openTerminalWindow(slot.session)) {
+            // No known terminal emulator: fall back to attaching in place.
+            // Unmounting the key listener makes Ink drop its stdin handler,
+            // so it can't steal keystrokes from the tmux client.
+            suspended = true;
+            setInputSuspended(true);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            proc = Bun.spawn({
+              cmd: ['bash', '-c', buildInlineScript(slot.session)],
+              stdio: ['inherit', 'inherit', 'inherit'],
+              env,
+            });
+          }
+        }
+        if (proc) await proc.exited;
+        if (suspended) setInputSuspended(false);
         const alive = await checkAlive(slot.session);
         setItems((curr) =>
           setAtPath(curr, focusedPath, (it) =>
@@ -301,7 +408,7 @@ export const App: React.FC = () => {
         setBusy(false);
       })();
     }
-  });
+  };
 
   const focusedDot = focusedSlot
     ? focusedSlot.status === 'alive'
@@ -318,41 +425,65 @@ export const App: React.FC = () => {
       ? preview.lines
       : null;
 
-  return (
-    <Box flexDirection="column" width={cols} height={rows} padding={1}>
-      <Banner />
-      <Box alignSelf="center" marginTop={1}>
-        <Text color={COLOR.dim}>
-          ↑↓ nav  ·  digits jump  ·  ↵ open/collapse  ·  a add  ·  g group  ·  z collapse all  ·  m move  ·  r rename  ·  x delete  ·  ⌃D detach  ·  ⌃C quit
-        </Text>
-      </Box>
-      <Box alignSelf="center" minHeight={1}>
-        {moveMode ? (
-          <Text color={COLOR.title} bold>↕ MOVE MODE — ↑↓ to reorder, Esc/m to exit</Text>
-        ) : digitBuffer !== null ? (
-          <>
-            <Text color={COLOR.dim}>→ slot </Text>
-            <Text color={COLOR.title} bold>{digitBuffer}</Text>
-            {awaitingDigit && <Text color={COLOR.title} bold>+</Text>}
-          </>
-        ) : (
-          <Text> </Text>
-        )}
-      </Box>
+  const slotCount = flat.filter((e) => e.kind === 'slot').length;
+  const groupCount = flat.filter((e) => e.kind === 'group').length;
 
-      <Box flexDirection="row" flexGrow={1}>
+  const modeText = moveMode
+    ? '↕ move mode · ↑↓ reorder · esc done'
+    : renameInput !== null
+      ? 'rename · ↵ apply · esc cancel'
+      : digitBuffer !== null
+        ? `→ slot ${digitBuffer}${awaitingDigit ? '+' : ''}`
+        : '';
+
+  const summary = `${slotCount} slot${slotCount === 1 ? '' : 's'}${
+    groupCount > 0 ? ` · ${groupCount} group${groupCount === 1 ? '' : 's'}` : ''
+  }`;
+
+  return (
+    <Box flexDirection="column" width={cols} height={rows} padding={LAYOUT.outerPad}>
+      {!inputSuspended && <KeyListener handler={handleInput} />}
+      {bannerBlock > 0 && <Banner compact={!bigBanner} width={innerW} />}
+
+      {showHelp && (
+        <Box width={innerW} justifyContent="center">
+          <Text wrap="truncate"><Hints text={help} /></Text>
+        </Box>
+      )}
+
+      {showStatus && (
+        <Box width={innerW} justifyContent="flex-end">
+          {modeText ? (
+            <Box flexGrow={1}>
+              <Text wrap="truncate"><Hints text={modeText} /></Text>
+            </Box>
+          ) : null}
+          <Text color={COLOR.muted} wrap="truncate">{summary}</Text>
+        </Box>
+      )}
+
+      <Box flexDirection="row" width={innerW} height={panesH} overflow="hidden">
         <Box
           flexDirection="column"
           borderStyle="round"
           borderColor={COLOR.border}
-          paddingX={2}
-          paddingTop={1}
-          flexGrow={1}
-          flexBasis={0}
+          paddingX={1}
+          width={leftW}
+          height={panesH}
+          flexShrink={0}
+          overflow="hidden"
         >
+          <Box width={listInner} justifyContent="space-between">
+            <Text bold wrap="truncate">{paintGradient('SESSIONS')}</Text>
+            <Text>{ANSI_COLOR(MARK_COLORS[3]!)}{flat.length}{RESET}</Text>
+          </Box>
+
           {slotsAbove > 0 && (
-            <Text color={COLOR.dim}>  ↑ {slotsAbove} more above</Text>
+            <Text color={COLOR.muted} wrap="truncate">
+              {truncate(`  ↑ ${slotsAbove} above`, listInner)}
+            </Text>
           )}
+
           {flat.slice(slotStart, slotEnd).map((entry, idx) => {
             const i = slotStart + idx;
             const active = i === selected;
@@ -363,7 +494,9 @@ export const App: React.FC = () => {
                 <GroupRow
                   key={`g-${entry.path[0]}`}
                   group={entry.group}
-                  index={i}
+                  displayIndex={i + 1}
+                  indexWidth={indexWidth}
+                  width={listInner}
                   active={active}
                   moveMode={active && moveMode}
                   renameValue={rv}
@@ -375,7 +508,11 @@ export const App: React.FC = () => {
               <SlotRow
                 key={entry.slot.session}
                 slot={entry.slot}
-                index={i}
+                displayIndex={i + 1}
+                indexWidth={indexWidth}
+                width={listInner}
+                nameWidth={nameWidth}
+                idWidth={idWidth}
                 active={active}
                 indent={entry.indent}
                 moveMode={active && moveMode}
@@ -384,60 +521,50 @@ export const App: React.FC = () => {
               />
             );
           })}
+
           {slotsBelow > 0 && (
-            <Text color={COLOR.dim}>  ↓ {slotsBelow} more below</Text>
+            <Text color={COLOR.muted} wrap="truncate">
+              {truncate(`  ↓ ${slotsBelow} below`, listInner)}
+            </Text>
           )}
         </Box>
 
-        <Box flexDirection="column" marginLeft={2} flexGrow={1} flexBasis={0}>
-          {focusedEntry.kind === 'group' ? (
-            <Box
-              flexDirection="column"
-              borderStyle="round"
-              borderColor={COLOR.border}
-              paddingX={2}
-              height={7}
-              flexShrink={0}
-              overflow="hidden"
-            >
-              <Box>
-                <Text color={COLOR.title} bold wrap="truncate">{focusedEntry.group.name}</Text>
-                <Text color={COLOR.dim}>  </Text>
-                <Text color={COLOR.title}>(group)</Text>
-              </Box>
-              <Box flexDirection="column" marginTop={1}>
-                <Box>
-                  <Text color={COLOR.dim}>members  </Text>
-                  <Text>{focusedEntry.group.children.length}</Text>
-                </Box>
-                <Box>
-                  <Text color={COLOR.dim}>state    </Text>
-                  <Text>{focusedEntry.group.collapsed ? 'collapsed' : 'expanded'}</Text>
-                </Box>
-                <Box>
-                  <Text color={COLOR.dim}>hint     </Text>
-                  <Text color={COLOR.dim} wrap="truncate">↵ toggle · r rename · m move</Text>
-                </Box>
-              </Box>
+        {showSide && (
+          <Box
+            flexDirection="column"
+            width={rightW}
+            height={panesH}
+            marginLeft={gap}
+            flexShrink={0}
+            overflow="hidden"
+          >
+            {cardH > 0 &&
+              (focusedEntry.kind === 'group' ? (
+                <GroupCard
+                  group={focusedEntry.group}
+                  width={rightW}
+                  height={cardH}
+                />
+              ) : (
+                <InfoCard
+                  focusedName={focusedSlot!.name}
+                  focusedStatus={focusedSlot!.status}
+                  dotColor={focusedDot}
+                  info={currentInfo}
+                  width={rightW}
+                  height={cardH}
+                />
+              ))}
+            <Box marginTop={cardH > 0 ? 1 : 0} flexShrink={0}>
+              <PreviewPane
+                lines={focusedEntry.kind === 'slot' ? currentPreviewLines : null}
+                width={rightW}
+                height={previewH}
+                status={focusedSlot?.status ?? 'fresh'}
+              />
             </Box>
-          ) : (
-            <InfoCard
-              focusedName={focusedSlot!.name}
-              focusedStatus={focusedSlot!.status}
-              dotColor={focusedDot}
-              info={currentInfo}
-              cwdWidth={paneInnerWidth - 9}
-              borderColor={COLOR.border}
-            />
-          )}
-          <PreviewPane
-            lines={focusedEntry.kind === 'slot' ? currentPreviewLines : null}
-            visibleLines={previewVisibleLines}
-            width={paneInnerWidth}
-            status={focusedSlot?.status ?? 'fresh'}
-            borderColor={COLOR.border}
-          />
-        </Box>
+          </Box>
+        )}
       </Box>
     </Box>
   );

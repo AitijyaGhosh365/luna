@@ -11,6 +11,62 @@ export const buildScript = (session: string): string =>
     .map((c) => c.replaceAll('{{session}}', session))
     .join('; ');
 
+/**
+ * Terminal-open path when there is no tmux client to host a popup (e.g. luna
+ * was started with `bun run src/index.tsx` instead of `./luna`): attach the
+ * session straight to the current TTY instead of asking tmux for a popup.
+ */
+export const buildSetupScript = (session: string): string =>
+  tmuxConfig.commands
+    .filter((c) => !c.includes('display-popup'))
+    .map((c) => c.replaceAll('{{session}}', session))
+    .join('; ');
+
+export const buildInlineScript = (session: string): string =>
+  `${buildSetupScript(session)}; exec env TMUX= tmux -L luna attach -t ${session}`;
+
+export const hasTmuxClient = (): boolean => {
+  const proc = Bun.spawnSync({
+    cmd: ['tmux', 'list-clients', '-F', '#{client_name}'],
+    stdout: 'pipe',
+    stderr: 'ignore',
+  });
+  if (proc.exitCode !== 0) return false;
+  return new TextDecoder().decode(proc.stdout).trim().length > 0;
+};
+
+const TERMINALS: string[][] = [
+  ['kitty', '-e'],
+  ['alacritty', '-e'],
+  ['wezterm', 'start', '--'],
+  ['foot'],
+  ['xterm', '-e'],
+];
+
+/**
+ * Open the session in a fresh terminal window. Used when luna is running
+ * outside tmux, where a popup has no client to attach to.
+ */
+export const openTerminalWindow = (session: string): boolean => {
+  const env = { ...process.env, TMUX: '' } as Record<string, string>;
+  const attach = ['tmux', '-L', 'luna', 'attach', '-t', session];
+  const candidates = process.env.TERMINAL
+    ? [[process.env.TERMINAL, '-e'], ...TERMINALS]
+    : TERMINALS;
+  for (const candidate of candidates) {
+    const bin = candidate[0]!;
+    if (!Bun.which(bin)) continue;
+    const child = Bun.spawn({
+      cmd: [...candidate, ...attach],
+      stdio: ['ignore', 'ignore', 'ignore'],
+      env,
+    });
+    child.unref();
+    return true;
+  }
+  return false;
+};
+
 export const checkAlive = async (session: string): Promise<boolean> => {
   const proc = Bun.spawn({
     cmd: ['tmux', '-L', 'luna', 'has-session', '-t', session],

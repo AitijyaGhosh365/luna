@@ -26,6 +26,14 @@ export const uniqueGroupName = (used: Set<string>): string => {
   return `Constellation ${i}`;
 };
 
+/** Clip to `width` cells, appending an ellipsis when shortened. */
+export const truncate = (s: string, width: number): string => {
+  if (width <= 0) return '';
+  if (s.length <= width) return s;
+  if (width === 1) return '…';
+  return s.slice(0, width - 1) + '…';
+};
+
 export const formatCreated = (sec: number): string => {
   const d = new Date(sec * 1000);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;

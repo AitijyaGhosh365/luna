@@ -72,15 +72,33 @@ fi
 
 SESSION_NAME="${1:-luna}"
 
+# A session inherits whatever code it was started with. Restart it when the
+# sources changed, otherwise `./luna` silently reattaches to a stale UI.
+SUM=sha1sum
+command -v sha1sum >/dev/null 2>&1 || SUM=shasum
+code_stamp() {
+  { find "$SCRIPT_DIR/src" -type f | sort | xargs cat
+    cat "$SCRIPT_DIR/tmux-commands.json" "$SCRIPT_DIR/package.json"
+  } | "$SUM" | cut -d' ' -f1
+}
+STAMP="$(code_stamp)"
+
 if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
-  exec tmux attach -t "$SESSION_NAME"
-else
-  # Create session detached, configure, then attach.
-  # The tmux session's cwd is the user's invocation dir (so popups inherit it).
-  # The bun command uses an absolute path to src/index.tsx so it works no matter
-  # where you invoked `./luna` from.
-  tmux new-session -d -s "$SESSION_NAME" -c "$(pwd)" \
-    "bun run '$SCRIPT_DIR/src/index.tsx'"
-  tmux set-option -t "$SESSION_NAME" status off
-  exec tmux attach -t "$SESSION_NAME"
+  RUNNING_STAMP="$(tmux show-options -t "$SESSION_NAME" -v @luna_stamp 2>/dev/null || true)"
+  if [ -n "$STAMP" ] && [ "$RUNNING_STAMP" != "$STAMP" ]; then
+    echo "luna: sources changed — restarting session '$SESSION_NAME'"
+    tmux kill-session -t "$SESSION_NAME" 2>/dev/null || true
+  else
+    exec tmux attach -t "$SESSION_NAME"
+  fi
 fi
+
+# Create session detached, configure, then attach.
+# The tmux session's cwd is the user's invocation dir (so popups inherit it).
+# The bun command uses an absolute path to src/index.tsx so it works no matter
+# where you invoked `./luna` from.
+tmux new-session -d -s "$SESSION_NAME" -c "$(pwd)" \
+  "bun run '$SCRIPT_DIR/src/index.tsx'"
+tmux set-option -t "$SESSION_NAME" @luna_stamp "$STAMP"
+tmux set-option -t "$SESSION_NAME" status off
+exec tmux attach -t "$SESSION_NAME"

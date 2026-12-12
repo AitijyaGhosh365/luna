@@ -1,8 +1,9 @@
 <div align="center">
 
 <pre>
-█   █ █ █▄ █ ▄▀█
-█▄▄ █▄█ █ ▀█ █▀█
+█    █  █ ██ █ ▄▀▀▄
+█▄▄  █▄▄█ █ ██ █▀▀█
+      v1.0.0
 </pre>
 
 ### **The simplest terminal multiplexer.**
@@ -52,7 +53,8 @@ All sessions live on an isolated `tmux -L luna` socket, so luna won't touch your
 - 🏷️ **Custom names** — rename slots to `api`, `logs`, `deploy`, whatever
 - ➕ **Unlimited sessions** — type `1+8+0` to jump to slot 180 instantly
 - 🟢 **Status at a glance** — green dot = running, red = died, grey = never opened
-- 🎨 **Beautiful by default** — purple palette, ASCII banner, soft rounded borders
+- 🎨 **Beautiful by default** — colored block mark, soft rounded borders
+- 📐 **Responsive** — banner, panes, help line, and the list window reflow live when you resize the terminal
 - 🛡️ **Clean detach** — `Esc` leaves the session running, `exit` destroys it
 - ⚙️ **Hackable** — every tmux command lives in one editable JSON file
 
@@ -263,14 +265,17 @@ Tweak the popup size, change the detach key, add hooks, set environment variable
 src/
   index.tsx          entry — renders <App />
   App.tsx            main component: state, input, layout
-  config.ts          colors, banner, name pool, intervals
+  config.ts          colors, help text, name pool, intervals
+  logo.ts            LUNA wordmark with the color gradient
   types.ts           Slot, Status, Info, Snapshot
   tmux.ts            subprocess helpers + state dedup
   utils.ts           formatting, random naming
   components/
-    Banner.tsx       memoized ASCII logo
+    Banner.tsx       memoized ASCII logo (big + compact)
     SlotRow.tsx      memoized list row
+    GroupRow.tsx     memoized group row
     InfoCard.tsx     memoized right-pane info
+    GroupCard.tsx    memoized group details
     PreviewPane.tsx  memoized live tail
 tmux-commands.json   tmux command templates
 bin/start.sh         launcher (wraps luna in outer tmux)

@@ -1,50 +1,61 @@
 import React, { memo } from 'react';
 import { Box, Text } from 'ink';
 import { COLOR } from '../config';
+import { paintGradient } from '../logo';
 import type { Status } from '../types';
 
 export type PreviewPaneProps = {
   lines: string[] | null;
-  visibleLines: number;
+  /** cells inside the border */
   width: number;
+  /** total height, border and header included */
+  height: number;
   status: Status;
-  borderColor: string;
+};
+
+const EMPTY: Record<Status, string> = {
+  alive: 'no output yet',
+  fresh: 'open this slot to start a session',
+  dead: 'session ended — ↵ restarts it',
 };
 
 export const PreviewPane = memo<PreviewPaneProps>(
-  ({ lines, visibleLines, width, status, borderColor }) => {
-    const previewLen = lines?.length ?? 0;
-    const sliceEnd = previewLen;
-    const sliceStart = Math.max(0, sliceEnd - visibleLines);
-    const visible = lines
-      ? lines.slice(sliceStart, sliceEnd).map((l) => l.slice(0, width))
-      : [];
+  ({ lines, width, height, status }) => {
+    const inner = Math.max(4, width - 4);
+    const bodyRows = Math.max(1, height - 3);
+    const all = lines ?? [];
+    const start = Math.max(0, all.length - bodyRows);
+    const visible = all.slice(start);
+
     return (
       <Box
         flexDirection="column"
         borderStyle="round"
-        borderColor={borderColor}
+        borderColor={COLOR.border}
         paddingX={1}
-        marginTop={1}
-        flexGrow={1}
+        width={width}
+        height={height}
+        flexShrink={0}
         overflow="hidden"
       >
-        <Box justifyContent="space-between">
-          <Text color={COLOR.dim} bold> preview</Text>
-          {previewLen > 0 && (
-            <Text color={COLOR.dim}>
-              {previewLen <= visibleLines
-                ? `[${previewLen} lines] `
-                : `[${sliceStart + 1}-${sliceEnd}/${previewLen}] `}
+        <Box width={inner} justifyContent="space-between">
+          <Text color={COLOR.dim} bold wrap="truncate">▍ preview</Text>
+          <Box flexShrink={0}>
+            <Text color={COLOR.muted}>
+              {all.length === 0
+                ? ''
+                : all.length <= bodyRows
+                  ? `${all.length} lines`
+                  : `${start + 1}–${all.length}`}
             </Text>
-          )}
+          </Box>
         </Box>
         {visible.length > 0 ? (
-          visible.map((line, i) => <Text key={i}>{line}</Text>)
+          visible.map((line, i) => (
+            <Text key={i} wrap="truncate">{line.length > 0 ? line : ' '}</Text>
+          ))
         ) : (
-          <Text color={COLOR.dim}>
-            {status === 'alive' ? '(no output yet)' : '(session not alive)'}
-          </Text>
+          <Text wrap="truncate">{paintGradient(EMPTY[status])}</Text>
         )}
       </Box>
     );
